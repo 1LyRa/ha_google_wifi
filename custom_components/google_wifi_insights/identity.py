@@ -180,7 +180,7 @@ def resolve_client_by_name(client, records):
 
 
 def migrate_client_device(hass, entry_id, scope, client_id, target_id):
-    """Link this entry to the matched HA device and move standalone GWI entities onto it."""
+    """Move entities from standalone/linked GWI client devices directly onto the matched HA device."""
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
@@ -190,22 +190,23 @@ def migrate_client_device(hass, entry_id, scope, client_id, target_id):
     target = dev_reg.async_get(target_id) if target_id else None
     if not target or not target.identifiers or all(d == DOMAIN for d, _ in target.identifiers):
         return None
-    target_name = target.name_by_user or target.name
-    linked = dev_reg.async_get_or_create(
-        config_entry_id=entry_id,
-        identifiers=set(target.identifiers),
-        name=target_name,
-    )
-    if linked.id != target.id and target_name and linked.name != target_name:
-        dev_reg.async_update_device(linked.id, name=target_name)
+    ent_reg = er.async_get(hass)
+    stale_devices = []
     old = dev_reg.async_get_device_by_identifier((DOMAIN, f"{scope}:client:{client_id}"), entry_id)
-    if old and old.id != linked.id and all(d == DOMAIN for d, _ in old.identifiers):
-        ent_reg = er.async_get(hass)
-        for ent in er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
+    if old and old.id != target.id and all(d == DOMAIN for d, _ in old.identifiers):
+        stale_devices.append(old)
+    # Also clean up any HA 2026 linked GWI device previously created for the same identifiers.
+    target_idents = set(target.identifiers)
+    for dev in list(dev_reg.devices):
+        if dev.id != target.id and dev.config_entry_id == entry_id and (set(dev.identifiers) & target_idents):
+            if dev not in stale_devices:
+                stale_devices.append(dev)
+    for stale in stale_devices:
+        for ent in er.async_entries_for_device(ent_reg, stale.id, include_disabled_entities=True):
             if ent.config_entry_id == entry_id:
-                ent_reg.async_update_entity(ent.entity_id, device_id=linked.id)
-        if not er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
-            dev_reg.async_remove_device(old.id)
+                ent_reg.async_update_entity(ent.entity_id, device_id=target.id)
+        if not er.async_entries_for_device(ent_reg, stale.id, include_disabled_entities=True):
+            dev_reg.async_remove_device(stale.id)
     return target
 
 

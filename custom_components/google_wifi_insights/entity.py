@@ -73,11 +73,11 @@ class WifiEntity(CoordinatorEntity):
             else None
         )
         if target:
-            # Link directly to the existing HA device while preserving its name on our linked entry.
-            self._attr_device_info = DeviceInfo(
-                identifiers=set(target.identifiers),
-                name=target.name_by_user or target.name,
-            )
+            # Attach directly to the existing HA device (same mechanism as HA helpers)
+            # so entities appear inside its own Diagnostic/Configuration sections
+            # instead of creating a separate Linked device in HA 2026.
+            self._attr_device_info = None
+            self.device_entry = target
             return
         device_info = dict(
             identifiers={(DOMAIN, identifier)},
@@ -107,6 +107,17 @@ class WifiEntity(CoordinatorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        if (
+            self.kind == "client"
+            and getattr(self, "device_entry", None) is not None
+            and getattr(self, "registry_entry", None) is not None
+            and self.registry_entry.device_id != self.device_entry.id
+        ):
+            from homeassistant.helpers import entity_registry as er
+
+            er.async_get(self.hass).async_update_entity(
+                self.entity_id, device_id=self.device_entry.id
+            )
         if self.kind == "point":
             self.coordinator.management.sync_point_device_area(
                 self.network_id, self.item_id, self.item.get("mapped_area_id")
