@@ -154,6 +154,54 @@ def resolve_client(client, index, duplicate_ips=()):
     return (match, "ip") if match else (None, "ambiguous" if candidates else None)
 
 
+def _generic_client_name(name):
+    if not isinstance(name, str):
+        return True
+    norm = name.strip().lower()
+    return not norm or norm in {"unnamed device", "unknown", "generic", "device"}
+
+
+def resolve_client_by_name(client, records):
+    """Fallback exact case-insensitive match against active HA devices."""
+    google_name = client.get("google_name") or client.get("name")
+    if _generic_client_name(google_name):
+        return None, None
+    target = google_name.strip().lower()
+    mac = normalize_mac(client.get("mac_address"))
+    candidates = [
+        record for record in records
+        if record.get("has_entities", True)
+        and record.get("entry_type") != "service"
+        and record["name"].strip().lower() == target
+        and (not mac or not record.get("macs") or mac in record["macs"])
+    ]
+    match = select_match(candidates)
+    return (match, "name") if match else (None, "ambiguous" if candidates else None)
+
+
+def migrate_client_device(hass, entry_id, scope, client_id, target_id):
+    """Move entities from a standalone GWI client device onto the matched HA device."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    from .const import DOMAIN
+
+    dev_reg = dr.async_get(hass)
+    target = dev_reg.async_get(target_id) if target_id else None
+    if not target or not target.identifiers or all(d == DOMAIN for d, _ in target.identifiers):
+        return None
+    old = dev_reg.async_get_device_by_identifier((DOMAIN, f"{scope}:client:{client_id}"), entry_id)
+    if old and old.id != target.id and all(d == DOMAIN for d, _ in old.identifiers):
+        dev_reg.async_get_or_create(config_entry_id=entry_id, identifiers=set(target.identifiers))
+        ent_reg = er.async_get(hass)
+        for ent in er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
+            if ent.config_entry_id == entry_id:
+                ent_reg.async_update_entity(ent.entity_id, device_id=target.id)
+        if not er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
+            dev_reg.async_remove_device(old.id)
+    return target
+
+
 def ha_records(hass):
     """Read registries, entity attributes and explicit configured LAN addresses."""
     from homeassistant.helpers import device_registry as dr
@@ -162,6 +210,7 @@ def ha_records(hass):
     from .const import DOMAIN
 
     registry = dr.async_get(hass)
+    entities = er.async_get(hass)
     records = {}
     for device in registry.devices:
         if any(domain == DOMAIN for domain, _ in device.identifiers) or device.disabled_by:
@@ -169,10 +218,12 @@ def ha_records(hass):
         name = device.name_by_user or device.name
         if not name:
             continue
+        dev_entities = er.async_entries_for_device(entities, device.id, include_disabled_entities=False)
         record = {"id": device.id, "name": name, "user_name": bool(device.name_by_user),
                   "manufacturer": device.manufacturer, "model": device.model,
                   "macs": set(), "ips": set(), "config_entry_id": device.config_entry_id,
-                  "identifiers": device.identifiers}
+                  "identifiers": device.identifiers, "entry_type": device.entry_type,
+                  "has_entities": bool(dev_entities)}
         for kind, value in device.connections:
             if kind == dr.CONNECTION_NETWORK_MAC and (mac := normalize_mac(value)):
                 record["macs"].add(mac)
@@ -185,12 +236,13 @@ def ha_records(hass):
             except ValueError:
                 pass
         records[device.id] = record
-    entities = er.async_get(hass)
     for state in hass.states.async_all():
         entity = entities.async_get(state.entity_id)
         if not entity or entity.device_id not in records or entity.disabled_by:
             continue
         record = records[entity.device_id]
+        if entity.entity_id.endswith("_ip_address") and (ip := normalize_ip(state.state)):
+            record["ips"].add(ip)
         attrs = state.attributes
         for key in ("ip", "ip_address", "ip_addresses", "host"):
             record["ips"].update(ip_values(attrs.get(key)))
@@ -203,13 +255,24 @@ def ha_records(hass):
     for record in records.values():
         by_entry[record["config_entry_id"]].append(record)
     for entry_id, linked in by_entry.items():
-        if len(linked) != 1:
-            continue
         entry = hass.config_entries.async_get_entry(entry_id)
-        if entry:
+        if not entry:
+            continue
+        if len(linked) == 1:
             for data in (entry.data, entry.options):
                 for key in ("host", "ip_address", "ip_addresses"):
                     linked[0]["ips"].update(ip_values(data.get(key)))
+        elif isinstance(entry.data.get("devices"), dict):
+            # Multi-device integrations like localtuya store per-device host IPs in entry.data["devices"].
+            dev_hosts = {}
+            for dev_id, cfg in entry.data["devices"].items():
+                if isinstance(cfg, dict) and (ips := ip_values(cfg.get("host"))):
+                    dev_hosts[str(dev_id)] = ips
+                    dev_hosts[f"local_{dev_id}"] = ips
+            for record in linked:
+                for _, ident_val in record["identifiers"]:
+                    if str(ident_val) in dev_hosts:
+                        record["ips"].update(dev_hosts[str(ident_val)])
     # Shelly sub-devices expose their parent's URL. Only the network device gets it.
     for device_id, record in records.items():
         device = registry.async_get(device_id, include_child_devices=False)
@@ -225,7 +288,8 @@ def enrich_snapshot(hass, entry, snapshot):
 
     from .const import DOMAIN
 
-    index = identity_index(ha_records(hass))
+    records = ha_records(hass)
+    index = identity_index(records)
     registry = dr.async_get(hass)
     owners = defaultdict(set)
     for network_id, network in snapshot["networks"].items():
@@ -235,9 +299,12 @@ def enrich_snapshot(hass, entry, snapshot):
                     owners[ip].add((network_id, client_id))
     duplicates = {ip for ip, clients in owners.items() if len(clients) > 1}
     for network_id, network in snapshot["networks"].items():
+        scope = f"{entry.entry_id}:{network_id}"
         for client_id, client in network["clients"].items():
-            match, method = resolve_client(client, index, duplicates)
             client["google_name"] = client.get("google_name", client["name"])
+            match, method = resolve_client(client, index, duplicates)
+            if not match and method is None:
+                match, method = resolve_client_by_name(client, records)
             client["ha_device_id"] = match["id"] if match else None
             client["ha_device_name"] = match["name"] if match else None
             client["identity_match"] = method
@@ -246,13 +313,14 @@ def enrich_snapshot(hass, entry, snapshot):
             matched_device = registry.async_get(match["id"]) if match else None
             client["ha_manufacturer"] = matched_device.manufacturer if matched_device else None
             client["ha_model"] = matched_device.model if matched_device else None
-            own = registry.async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}:{network_id}:client:{client_id}"), entry.entry_id)
-            client["gwi_device_id"] = own.id if own else None
+            if match:
+                migrate_client_device(hass, entry.entry_id, scope, client_id, match["id"])
+            identifier = (DOMAIN, f"{scope}:client:{client_id}")
+            own = registry.async_get_device_by_identifier(identifier, entry.entry_id)
+            client["gwi_device_id"] = own.id if own else (match["id"] if match else None)
             client["name_source"] = "home_assistant" if match else "google"
             client["name"] = f"{client['google_name']} ({match['name']})" if match and client["google_name"] != match["name"] else client["google_name"]
-            identifier = (DOMAIN, f"{entry.entry_id}:{network_id}:client:{client_id}")
-            own = registry.async_get_device_by_identifier(identifier, entry.entry_id)
-            if own:
+            if own and all(d == DOMAIN for d, _ in own.identifiers):
                 url = f"homeassistant://config/devices/device/{match['id']}" if match else None
                 if own.name != client["name"] or own.configuration_url != url:
                     registry.async_update_device(own.id, name=client["name"], configuration_url=url)
@@ -260,6 +328,8 @@ def enrich_snapshot(hass, entry, snapshot):
                 if own.name_by_user:
                     client["name"] = own.name_by_user
                     client["name_source"] = "user"
+            elif matched_device and matched_device.name_by_user:
+                client["name"] = matched_device.name_by_user
         for ap_id, point in network["points"].items():
             point["client_list"] = [c["name"] for c in network["clients"].values()
                                     if c.get("connected") is True and c.get("ap_id") == ap_id]

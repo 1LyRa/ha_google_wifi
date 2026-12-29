@@ -55,9 +55,10 @@ class ClientAreaSync:
         return area_id if area_id and area_registry.async_get(self.hass).async_get_area(area_id) else None
 
     def _own_device(self, nid, sid):
-        return device_registry.async_get(self.hass).async_get_device_by_identifier(
+        own = device_registry.async_get(self.hass).async_get_device_by_identifier(
             (DOMAIN, f"{self.entry.entry_id}:{nid}:client:{sid}"), self.entry.entry_id
         )
+        return own if own and all(d == DOMAIN for d, _ in own.identifiers) else None
 
     def sync_new_client(self, snapshot, nid, sid):
         """Assign newly registered client devices before the next poll is needed."""

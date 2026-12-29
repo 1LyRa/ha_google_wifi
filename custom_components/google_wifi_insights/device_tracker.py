@@ -1,6 +1,7 @@
 """Network presence from Google, without treating missing data as away."""
 
 from homeassistant.components.device_tracker import ScannerEntity, SourceType
+from homeassistant.const import EntityCategory
 
 from .entity import WifiEntity, add_dynamic_entities
 
@@ -29,6 +30,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class WifiTracker(WifiEntity, ScannerEntity):
+    _unrecorded_attributes = WifiEntity._unrecorded_attributes
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "network_presence"
 
     @property

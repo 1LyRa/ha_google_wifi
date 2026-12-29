@@ -6,6 +6,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .identity import migrate_client_device
 from .operations import MONITORED_ACTIONS, latest, summary
 
 
@@ -46,6 +47,10 @@ class WifiEntity(CoordinatorEntity):
         "google_telemetry", "usage_windows", "usage_hourly", "usage_window",
         "firmware_information", "lan_information", "network_information",
         "local_status", "devices", "operations", "capabilities",
+        "download_mbps", "upload_mbps", "traffic_source",
+        "rssi", "rssi_source", "rssi_observed_at",
+        "signal_quality", "quality_source", "google_rating", "google_rating_index",
+        "roams_since_start", "last_roam",
     })
 
     def __init__(self, coordinator, entry, network_id, kind, item_id, item, key):
@@ -62,6 +67,15 @@ class WifiEntity(CoordinatorEntity):
             else f"{network_identifier}:{kind}:{item_id}"
         )
         self._device_name = item["name"]
+        target = (
+            migrate_client_device(coordinator.hass, entry.entry_id, self._scope, item_id, item.get("ha_device_id"))
+            if kind == "client" and item.get("ha_device_id")
+            else None
+        )
+        if target:
+            # Attach directly to the existing HA device without altering its name, model, or area.
+            self._attr_device_info = DeviceInfo(identifiers=set(target.identifiers))
+            return
         device_info = dict(
             identifiers={(DOMAIN, identifier)},
             name=item["name"],
@@ -192,7 +206,7 @@ class WifiEntity(CoordinatorEntity):
             own = device_registry.async_get(self.hass).async_get_device_by_identifier(
                 (DOMAIN, f"{self._scope}:client:{self.item_id}"), self._entry_id
             )
-            attributes["gwi_device_id"] = own.id if own else None
+            attributes["gwi_device_id"] = own.id if own else item.get("ha_device_id")
         if self.kind == "point" and self.key == "clients":
             network = self.coordinator.data["networks"][self.network_id]
             attributes.update(

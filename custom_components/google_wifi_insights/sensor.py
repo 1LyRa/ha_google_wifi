@@ -145,7 +145,7 @@ class WifiSensor(WifiEntity, SensorEntity):
         if key in {key for group in INFORMATION_SENSORS.values() for key, _ in group}:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_icon = "mdi:information-outline"
-        if key in ("ip_address", "mac_address", "wireless_band", "connection_type", "google_telemetry_at", "last_seen", "hardware_type", "led_brightness", "wireless_standard", "rx_spatial_streams", "wifi_bssid", "wifi_channel"):
+        if key in ("ip_address", "mac_address", "wireless_band", "connection_type", "google_telemetry_at", "last_seen", "hardware_type", "led_brightness", "wireless_standard", "rx_spatial_streams", "wifi_bssid", "wifi_channel") or kind == "client":
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
         if key in ("ip_address", "mac_address"):
             self._attr_icon = "mdi:ip-network" if key == "ip_address" else "mdi:identifier"

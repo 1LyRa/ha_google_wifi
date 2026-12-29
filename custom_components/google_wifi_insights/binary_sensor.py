@@ -51,8 +51,14 @@ class WifiInformationFlag(WifiEntity, BinarySensorEntity):
 
 
 class WifiConnection(WifiEntity, BinarySensorEntity):
+    _unrecorded_attributes = WifiEntity._unrecorded_attributes
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_translation_key = "connected"
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        if self.kind == "client":
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
     def is_on(self):
