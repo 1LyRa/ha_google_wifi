@@ -73,8 +73,11 @@ class WifiEntity(CoordinatorEntity):
             else None
         )
         if target:
-            # Attach directly to the existing HA device without altering its name, model, or area.
-            self._attr_device_info = DeviceInfo(identifiers=set(target.identifiers))
+            # Link directly to the existing HA device while preserving its name on our linked entry.
+            self._attr_device_info = DeviceInfo(
+                identifiers=set(target.identifiers),
+                name=target.name_by_user or target.name,
+            )
             return
         device_info = dict(
             identifiers={(DOMAIN, identifier)},

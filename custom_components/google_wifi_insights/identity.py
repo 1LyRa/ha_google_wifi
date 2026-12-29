@@ -180,7 +180,7 @@ def resolve_client_by_name(client, records):
 
 
 def migrate_client_device(hass, entry_id, scope, client_id, target_id):
-    """Move entities from a standalone GWI client device onto the matched HA device."""
+    """Link this entry to the matched HA device and move standalone GWI entities onto it."""
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
@@ -190,13 +190,20 @@ def migrate_client_device(hass, entry_id, scope, client_id, target_id):
     target = dev_reg.async_get(target_id) if target_id else None
     if not target or not target.identifiers or all(d == DOMAIN for d, _ in target.identifiers):
         return None
+    target_name = target.name_by_user or target.name
+    linked = dev_reg.async_get_or_create(
+        config_entry_id=entry_id,
+        identifiers=set(target.identifiers),
+        name=target_name,
+    )
+    if linked.id != target.id and target_name and linked.name != target_name:
+        dev_reg.async_update_device(linked.id, name=target_name)
     old = dev_reg.async_get_device_by_identifier((DOMAIN, f"{scope}:client:{client_id}"), entry_id)
-    if old and old.id != target.id and all(d == DOMAIN for d, _ in old.identifiers):
-        dev_reg.async_get_or_create(config_entry_id=entry_id, identifiers=set(target.identifiers))
+    if old and old.id != linked.id and all(d == DOMAIN for d, _ in old.identifiers):
         ent_reg = er.async_get(hass)
         for ent in er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
             if ent.config_entry_id == entry_id:
-                ent_reg.async_update_entity(ent.entity_id, device_id=target.id)
+                ent_reg.async_update_entity(ent.entity_id, device_id=linked.id)
         if not er.async_entries_for_device(ent_reg, old.id, include_disabled_entities=True):
             dev_reg.async_remove_device(old.id)
     return target
@@ -211,9 +218,14 @@ def ha_records(hass):
 
     registry = dr.async_get(hass)
     entities = er.async_get(hass)
+    gwi_entry_ids = {entry.entry_id for entry in hass.config_entries.async_entries(DOMAIN)}
     records = {}
     for device in registry.devices:
-        if any(domain == DOMAIN for domain, _ in device.identifiers) or device.disabled_by:
+        if (
+            device.config_entry_id in gwi_entry_ids
+            or any(domain == DOMAIN for domain, _ in device.identifiers)
+            or device.disabled_by
+        ):
             continue
         name = device.name_by_user or device.name
         if not name:
