@@ -12,6 +12,7 @@ from .name_rules import GOOGLE_NAME_MAX_LENGTH
 
 class GoogleNameDraft(WifiEntity, TextEntity):
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
     _attr_translation_key = "google_name_draft"
     _attr_icon = "mdi:form-textbox"
     _attr_native_min = 1
@@ -48,6 +49,7 @@ class GoogleNameDraft(WifiEntity, TextEntity):
 
 class GoogleNameButton(WifiEntity, ButtonEntity):
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
     _attr_icon = "mdi:rename-outline"
 
     def __init__(self, *args):
